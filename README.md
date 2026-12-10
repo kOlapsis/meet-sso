@@ -75,10 +75,10 @@ user. Each release image is built by the `release` workflow of this
 repository, signed with Sigstore, and carries its build provenance and SBOM:
 
 ```sh
-cosign verify ghcr.io/kolapsis/meet-sso:0.2.0 \
+cosign verify ghcr.io/kolapsis/meet-sso:0.2.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/kOlapsis/meet-sso/.github/workflows/release.yml@refs/tags/v0.2.0
-gh attestation verify oci://ghcr.io/kolapsis/meet-sso:0.2.0 --owner kOlapsis
+  --certificate-identity https://github.com/kOlapsis/meet-sso/.github/workflows/release.yml@refs/tags/v0.2.1
+gh attestation verify oci://ghcr.io/kolapsis/meet-sso:0.2.1 --owner kOlapsis
 ```
 
 ## License

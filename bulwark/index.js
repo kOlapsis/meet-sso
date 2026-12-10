@@ -1,6 +1,6 @@
 "use strict";
 
-const React = require("react");
+const { createElement: h, useState } = require("react");
 const api = require("@plugin-host");
 const { Button, Row } = require("@plugin-host/ui");
 
@@ -33,9 +33,8 @@ function escapeHTML(s) {
 }
 
 function EventButtons(props) {
-  const h = React.createElement;
-  const [adding, setAdding] = React.useState(false);
-  const [joining, setJoining] = React.useState(false);
+  const [adding, setAdding] = useState(false);
+  const [joining, setJoining] = useState(false);
   const event = (props && props.eventData) || {};
   const link = String(event.virtualLocation || "").trim();
   const setLink = props && props.setVirtualLocation;

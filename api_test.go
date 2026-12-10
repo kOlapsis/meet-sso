@@ -163,6 +163,9 @@ func TestThePluginIsServedWithEveryTextItUses(t *testing.T) {
 		t.Fatalf("manifest %+v", m)
 	}
 	code := string(read("index.js"))
+	if m := regexp.MustCompile(`\b(?:const|let|var|function|class)\s+(?:module|exports|require|React|ReactDOM|JsxRuntime|console)\b`).FindString(code); m != "" {
+		t.Fatalf("the plugin declares %q, a parameter of the function Bulwark wraps the bundle in", m)
+	}
 	used := regexp.MustCompile(`\bt\("([a-zA-Z]+)"|i18n\.t\("([a-zA-Z]+)"`).FindAllStringSubmatch(code, -1)
 	if len(used) < 5 {
 		t.Fatalf("found %d texts in the plugin", len(used))

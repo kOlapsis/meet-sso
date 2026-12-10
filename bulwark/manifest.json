@@ -1,7 +1,7 @@
 {
   "id": "kolapsis-jitsi",
   "name": "Jitsi Meet",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "kOlapsis",
   "description": "Adds a Jitsi meeting to a calendar event or to the message being written.",
   "type": "ui-extension",
