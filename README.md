@@ -46,3 +46,21 @@ The provider must offer the authorization code flow with PKCE (S256) and
 
 `/healthz` answers 200; `meet-sso healthcheck` checks it from inside the
 container.
+
+## Image
+
+`ghcr.io/kolapsis/meet-sso` is published for `linux/amd64` and `linux/arm64`.
+It holds only the binary and the root certificates, and runs as a non-root
+user. Each release image is built by the `release` workflow of this
+repository, signed with Sigstore, and carries its build provenance and SBOM:
+
+```sh
+cosign verify ghcr.io/kolapsis/meet-sso:0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/kOlapsis/meet-sso/.github/workflows/release.yml@refs/tags/v0.1.0
+gh attestation verify oci://ghcr.io/kolapsis/meet-sso:0.1.0 --owner kOlapsis
+```
+
+## License
+
+meet-sso is released under the [Apache License 2.0](LICENSE).
