@@ -18,7 +18,7 @@ ENABLE_GUESTS=1
 JWT_APP_ID=<same as below>
 JWT_APP_SECRET=<same as below>
 JWT_ACCEPTED_AUDIENCES=jitsi
-TOKEN_AUTH_URL=https://<meet-sso host>/authenticate?state={state}
+TOKEN_AUTH_URL=<PUBLIC_URL>/authenticate?state={state}
 ```
 
 ## Settings
@@ -27,7 +27,7 @@ TOKEN_AUTH_URL=https://<meet-sso host>/authenticate?state={state}
 |---|---|
 | `OIDC_ISSUER` | issuer URL, https |
 | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | confidential client, redirect URI `<PUBLIC_URL>/callback` |
-| `PUBLIC_URL` | URL this service is reached at, https |
+| `PUBLIC_URL` | URL this service is reached at, https; its path prefixes `/authenticate` and `/callback` |
 | `JITSI_URL` | URL of Jitsi Meet, https |
 | `JWT_APP_ID`, `JWT_APP_SECRET` | Jitsi token issuer and HS256 secret |
 | `JWT_AUDIENCE` | default `jitsi` |

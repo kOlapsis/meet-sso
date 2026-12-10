@@ -57,8 +57,9 @@ func newServer(cfg config, log *slog.Logger, client *http.Client) *server {
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
-	mux.HandleFunc("GET /authenticate", s.authenticate)
-	mux.HandleFunc("GET /callback", s.callback)
+	base, _ := url.Parse(s.cfg.PublicURL)
+	mux.HandleFunc("GET "+base.Path+"/authenticate", s.authenticate)
+	mux.HandleFunc("GET "+base.Path+"/callback", s.callback)
 	return mux
 }
 

@@ -33,7 +33,7 @@ func newProvider(t *testing.T) *provider {
 		id, _ = url.QueryUnescape(id)
 		secret, _ = url.QueryUnescape(secret)
 		sum := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-		if id != "meet" || secret != "s3cr%t" || r.FormValue("code") != "good-code" || r.FormValue("redirect_uri") != "https://meet-auth.example.org/callback" ||
+		if id != "meet" || secret != "s3cr%t" || r.FormValue("code") != "good-code" || r.FormValue("redirect_uri") != "https://meet.example.org/sso/callback" ||
 			base64.RawURLEncoding.EncodeToString(sum[:]) != p.challenge {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
@@ -57,7 +57,7 @@ func testServer(t *testing.T, p *provider, now time.Time) *server {
 	cfg, err := loadConfig(func(k string) string {
 		return map[string]string{
 			"OIDC_ISSUER": p.URL, "OIDC_CLIENT_ID": "meet", "OIDC_CLIENT_SECRET": "s3cr%t",
-			"PUBLIC_URL": "https://meet-auth.example.org", "JITSI_URL": "https://meet.example.org/",
+			"PUBLIC_URL": "https://meet.example.org/sso", "JITSI_URL": "https://meet.example.org/",
 			"JWT_APP_ID": "superkloud", "JWT_APP_SECRET": "app-secret",
 		}[k]
 	})
@@ -82,7 +82,7 @@ func get(t *testing.T, h http.Handler, target string, cookie *http.Cookie) *http
 
 func start(t *testing.T, s *server, p *provider, state string) (*http.Cookie, url.Values) {
 	t.Helper()
-	resp := get(t, s.routes(), "/authenticate?state="+url.QueryEscape(state), nil)
+	resp := get(t, s.routes(), "/sso/authenticate?state="+url.QueryEscape(state), nil)
 	loc, _ := url.Parse(resp.Header.Get("Location"))
 	if resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc.String(), p.URL+"/auth?") {
 		t.Fatalf("authenticate: %d to %q", resp.StatusCode, loc)
@@ -94,7 +94,7 @@ func start(t *testing.T, s *server, p *provider, state string) (*http.Cookie, ur
 	q := loc.Query()
 	p.challenge = q.Get("code_challenge")
 	if q.Get("state") != cookies[0].Value || q.Get("code_challenge_method") != "S256" || q.Get("client_id") != "meet" ||
-		q.Get("redirect_uri") != "https://meet-auth.example.org/callback" || q.Get("scope") != "openid profile email" {
+		q.Get("redirect_uri") != "https://meet.example.org/sso/callback" || q.Get("scope") != "openid profile email" {
 		t.Fatalf("authorization request = %v", q)
 	}
 	return cookies[0], q
@@ -129,7 +129,7 @@ func TestAHostSignsInAndLandsInTheRoomWithAToken(t *testing.T) {
 	s := testServer(t, p, now)
 	cookie, q := start(t, s, p, `{"room":"Daily-Standup","roomSafe":"Daily-Standup","config.startWithAudioMuted":true,"config.prejoinConfig.enabled":false,"iceServers.replace":"turn:evil","config.startWithVideoMuted":"yes"}`)
 
-	resp := get(t, s.routes(), "/callback?code=good-code&state="+q.Get("state"), cookie)
+	resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie)
 	if resp.StatusCode != http.StatusFound || resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("callback: %d %v", resp.StatusCode, resp.Header)
 	}
@@ -150,7 +150,7 @@ func TestAHostSignsInAndLandsInTheRoomWithAToken(t *testing.T) {
 		t.Fatalf("claims = %v", claims)
 	}
 
-	if resp := get(t, s.routes(), "/callback?code=good-code&state="+q.Get("state"), cookie); resp.StatusCode != http.StatusBadRequest {
+	if resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("replayed callback: %d", resp.StatusCode)
 	}
 }
@@ -160,7 +160,7 @@ func TestTheNameFallsBackToTheUsername(t *testing.T) {
 	p.userinfo = `{"sub":"u-7","preferred_username":"bob"}`
 	s := testServer(t, p, time.Now())
 	cookie, q := start(t, s, p, `{"room":"x"}`)
-	resp := get(t, s.routes(), "/callback?code=good-code&state="+q.Get("state"), cookie)
+	resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie)
 	_, fragment, _ := strings.Cut(resp.Header.Get("Location"), "#jwt=")
 	if user := claimsOf(t, fragment)["context"].(map[string]any)["user"].(map[string]any); user["name"] != "bob" {
 		t.Fatalf("user = %v", user)
@@ -190,7 +190,7 @@ func TestACallbackIsRefused(t *testing.T) {
 			s := testServer(t, p, now)
 			cookie, q := start(t, s, p, `{"room":"r"}`)
 			s.now = func() time.Time { return now.Add(tc.later) }
-			resp := get(t, s.routes(), "/callback?"+tc.query(q.Get("state")), tc.cookie(cookie))
+			resp := get(t, s.routes(), "/sso/callback?"+tc.query(q.Get("state")), tc.cookie(cookie))
 			if resp.StatusCode != tc.want || resp.Header.Get("Location") != "" {
 				t.Fatalf("status %d, location %q, want %d", resp.StatusCode, resp.Header.Get("Location"), tc.want)
 			}
@@ -209,7 +209,7 @@ func TestAnAuthenticateRequestIsRefused(t *testing.T) {
 		"room with a hash":  `{"room":"a#b"}`,
 		"room too long":     `{"room":"` + strings.Repeat("a", 257) + `"}`,
 	} {
-		if resp := get(t, s.routes(), "/authenticate?state="+url.QueryEscape(state), nil); resp.StatusCode != http.StatusBadRequest {
+		if resp := get(t, s.routes(), "/sso/authenticate?state="+url.QueryEscape(state), nil); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: status %d", name, resp.StatusCode)
 		}
 	}
@@ -219,7 +219,7 @@ func TestTheProviderMustBeTheConfiguredIssuer(t *testing.T) {
 	p := newProvider(t)
 	s := testServer(t, p, time.Now())
 	s.cfg.Issuer = p.URL + "/other"
-	if resp := get(t, s.routes(), "/authenticate?state="+url.QueryEscape(`{"room":"r"}`), nil); resp.StatusCode != http.StatusBadGateway {
+	if resp := get(t, s.routes(), "/sso/authenticate?state="+url.QueryEscape(`{"room":"r"}`), nil); resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
