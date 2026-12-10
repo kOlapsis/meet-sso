@@ -168,6 +168,16 @@ func TestAHostSignsInAndLandsInTheRoomWithAToken(t *testing.T) {
 	}
 }
 
+func TestTheHostLandsInTheTenantOfTheRoom(t *testing.T) {
+	p := newProvider(t)
+	s := testServer(t, p, time.Now())
+	cookie, q := start(t, s, p, `{"room":"standup","roomSafe":"standup","tenant":"Team"}`)
+	target, token, _ := landing(t, get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie))
+	if target != "https://meet.example.org/team/standup" || claimsOf(t, token)["room"] != "standup" {
+		t.Fatalf("landing on %q with room %v", target, claimsOf(t, token)["room"])
+	}
+}
+
 func TestTheHostLandsInTheRoomTheTokenNames(t *testing.T) {
 	p := newProvider(t)
 	s := testServer(t, p, time.Now())
@@ -204,7 +214,7 @@ func TestACallbackIsRefused(t *testing.T) {
 			func(c *http.Cookie) *http.Cookie { return &http.Cookie{Name: c.Name, Value: "other"} }, 0, http.StatusBadRequest},
 		{"with a tampered cookie", func(st string) string { return "code=good-code&state=" + st },
 			func(c *http.Cookie) *http.Cookie {
-				return &http.Cookie{Name: c.Name, Value: c.Value[:len(c.Value)-2] + "AA"}
+				return &http.Cookie{Name: c.Name, Value: tamper(c.Value)}
 			}, 0, http.StatusBadRequest},
 		{"with another state", func(string) string { return "code=good-code&state=" + random() }, func(c *http.Cookie) *http.Cookie { return c }, 0, http.StatusBadRequest},
 		{"after ten minutes", func(st string) string { return "code=good-code&state=" + st }, func(c *http.Cookie) *http.Cookie { return c }, 11 * time.Minute, http.StatusBadRequest},
@@ -238,7 +248,10 @@ func TestAnAuthenticateRequestIsRefused(t *testing.T) {
 		"parent room":          `{"room":".."}`,
 		"every room":           `{"room":"x","roomSafe":"*"}`,
 		"broken escape":        `{"roomSafe":"caf%c3%a"}`,
-		"room safe too long":   `{"room":"x","roomSafe":"` + strings.Repeat("a", 513) + `"}`,
+		"room safe too long":   `{"room":"x","roomSafe":"` + strings.Repeat("a", 1024) + `"}`,
+		"encoded parent room":  `{"room":"x","roomSafe":"%2e%2e"}`,
+		"tenant with a slash":  `{"room":"x","tenant":"a/b"}`,
+		"parent tenant":        `{"room":"x","tenant":".."}`,
 		"room safe with query": `{"room":"x","roomSafe":"a?b=c"}`,
 	} {
 		if resp := get(t, s.routes(), "/sso/authenticate?state="+url.QueryEscape(state), nil); resp.StatusCode != http.StatusBadRequest {
@@ -283,4 +296,11 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil || c.TTL != 12*time.Hour || c.Audience != "jitsi" || c.Subject != "meet.jitsi" || c.Listen != ":8080" {
 		t.Fatalf("defaults: %+v, %v", c, err)
 	}
+}
+
+func tamper(v string) string {
+	b := []byte(v)
+	i := len(b) / 2
+	b[i] = map[bool]byte{true: 'B', false: 'A'}[b[i] == 'A']
+	return string(b)
 }

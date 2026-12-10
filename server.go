@@ -24,7 +24,7 @@ import (
 const (
 	cookieName   = "__Host-meet_sso"
 	loginTimeout = 10 * time.Minute
-	maxRoom      = 512
+	maxRoom      = 1023
 )
 
 var (
@@ -36,6 +36,7 @@ type login struct {
 	State    string   `json:"s"`
 	Verifier string   `json:"v"`
 	Room     string   `json:"r"`
+	Path     string   `json:"p"`
 	Options  []string `json:"o,omitempty"`
 	Expires  int64    `json:"e"`
 }
@@ -97,7 +98,16 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "discovering the provider", err)
 		return
 	}
-	l := login{State: random(), Verifier: random(), Room: room, Options: options, Expires: s.now().Add(loginTimeout).Unix()}
+	path := room
+	if tenant, _ := state["tenant"].(string); tenant != "" {
+		t, ok := safeName(tenant)
+		if !ok {
+			http.Error(w, "invalid tenant", http.StatusBadRequest)
+			return
+		}
+		path = t + "/" + room
+	}
+	l := login{State: random(), Verifier: random(), Room: room, Path: path, Options: options, Expires: s.now().Add(loginTimeout).Unix()}
 	challenge := sha256.Sum256([]byte(l.Verifier))
 	q := url.Values{
 		"response_type":         {"code"},
@@ -151,7 +161,7 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("host signed in", "user", user.Sub, "room", l.Room)
 	noStore(w)
 	fragment := strings.Join(append([]string{"jwt=%22" + token + "%22"}, l.Options...), "&")
-	http.Redirect(w, r, s.cfg.JitsiURL+"/"+l.Room+"#"+fragment, http.StatusFound)
+	http.Redirect(w, r, s.cfg.JitsiURL+"/"+l.Path+"#"+fragment, http.StatusFound)
 }
 
 // roomOf returns the room as Jitsi names it on the server: lower case, encoded like encodeURIComponent.
@@ -160,8 +170,13 @@ func roomOf(state map[string]any) (string, bool) {
 	if room == "" {
 		room, _ = state["room"].(string)
 	}
-	room = strings.ToLower(room)
-	return room, len(room) <= maxRoom && room != "." && room != ".." && safeRoom.MatchString(room)
+	return safeName(room)
+}
+
+func safeName(name string) (string, bool) {
+	name = strings.ToLower(name)
+	dots := strings.Trim(strings.ReplaceAll(name, "%2e", "."), ".") == ""
+	return name, len(name) <= maxRoom && !dots && safeRoom.MatchString(name)
 }
 
 func (s *server) seal(l login) string {
