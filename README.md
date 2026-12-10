@@ -5,9 +5,14 @@ Jitsi token. Guests join with the bare meeting link; the host clicks
 "I am the host", signs in with the provider and comes back to the room as a
 moderator.
 
-Jitsi reads the token from the URL fragment (`#jwt=`), so it never reaches a
-proxy or its access log. The token is limited to the room and lasts 12 hours by
-default.
+Jitsi reads the token from the URL fragment (`#jwt="<token>"`), so it never
+reaches a proxy or its access log. The token is limited to the room and lasts
+12 hours by default. The host comes back to the room under the name Jitsi uses
+on the server (lower case, encoded), and goes through the pre-join screen.
+
+A login in progress is sealed in a cookie with a key drawn at start: nothing is
+kept on the server, and a restart only asks the hosts signing in at that moment
+to start again.
 
 ## Jitsi side
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,11 +20,12 @@ type provider struct {
 	*httptest.Server
 	challenge string
 	userinfo  string
+	used      map[string]bool
 }
 
 func newProvider(t *testing.T) *provider {
 	t.Helper()
-	p := &provider{userinfo: `{"sub":"u-42","name":"Alice Martin","preferred_username":"alice","email":"alice@example.org"}`}
+	p := &provider{userinfo: `{"sub":"u-42","name":"Alice Martin","preferred_username":"alice","email":"alice@example.org"}`, used: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(endpoints{Issuer: p.URL, Auth: p.URL + "/auth", Token: p.URL + "/token", UserInfo: p.URL + "/userinfo"})
@@ -33,11 +35,12 @@ func newProvider(t *testing.T) *provider {
 		id, _ = url.QueryUnescape(id)
 		secret, _ = url.QueryUnescape(secret)
 		sum := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-		if id != "meet" || secret != "s3cr%t" || r.FormValue("code") != "good-code" || r.FormValue("redirect_uri") != "https://meet.example.org/sso/callback" ||
+		if id != "meet" || secret != "s3cr%t" || r.FormValue("code") != "good-code" || p.used[p.challenge] || r.FormValue("redirect_uri") != "https://meet.example.org/sso/callback" ||
 			base64.RawURLEncoding.EncodeToString(sum[:]) != p.challenge {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
+		p.used[p.challenge] = true
 		_, _ = io.WriteString(w, `{"access_token":"at-1","token_type":"Bearer"}`)
 	})
 	mux.HandleFunc("GET /userinfo", func(w http.ResponseWriter, r *http.Request) {
@@ -93,11 +96,26 @@ func start(t *testing.T, s *server, p *provider, state string) (*http.Cookie, ur
 	}
 	q := loc.Query()
 	p.challenge = q.Get("code_challenge")
-	if q.Get("state") != cookies[0].Value || q.Get("code_challenge_method") != "S256" || q.Get("client_id") != "meet" ||
+	if q.Get("state") == "" || strings.Contains(cookies[0].Value, q.Get("state")) || q.Get("code_challenge_method") != "S256" || q.Get("client_id") != "meet" ||
 		q.Get("redirect_uri") != "https://meet.example.org/sso/callback" || q.Get("scope") != "openid profile email" {
 		t.Fatalf("authorization request = %v", q)
 	}
 	return cookies[0], q
+}
+
+func landing(t *testing.T, resp *http.Response) (target, token string, options []string) {
+	t.Helper()
+	target, fragment, _ := strings.Cut(resp.Header.Get("Location"), "#")
+	params := strings.Split(fragment, "&")
+	quoted, ok := strings.CutPrefix(params[0], "jwt=")
+	if !ok {
+		t.Fatalf("fragment %q", fragment)
+	}
+	quoted, _ = url.QueryUnescape(quoted)
+	if err := json.Unmarshal([]byte(quoted), &token); err != nil {
+		t.Fatalf("the jwt of %q is not a JSON string, Jitsi would drop it", fragment)
+	}
+	return target, token, params[1:]
 }
 
 func claimsOf(t *testing.T, token string) map[string]any {
@@ -127,22 +145,17 @@ func TestAHostSignsInAndLandsInTheRoomWithAToken(t *testing.T) {
 	p := newProvider(t)
 	now := time.Unix(1_800_000_000, 0)
 	s := testServer(t, p, now)
-	cookie, q := start(t, s, p, `{"room":"Daily-Standup","roomSafe":"Daily-Standup","config.startWithAudioMuted":true,"config.prejoinConfig.enabled":false,"iceServers.replace":"turn:evil","config.startWithVideoMuted":"yes"}`)
+	cookie, q := start(t, s, p, `{"room":"Daily-Standup","roomSafe":"daily-standup","config.startWithAudioMuted":true,"config.prejoinConfig.enabled":false,"iceServers.replace":"turn:evil","config.startWithVideoMuted":"yes"}`)
 
 	resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie)
 	if resp.StatusCode != http.StatusFound || resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("callback: %d %v", resp.StatusCode, resp.Header)
 	}
-	loc := resp.Header.Get("Location")
-	target, fragment, _ := strings.Cut(loc, "#")
-	if target != "https://meet.example.org/Daily-Standup" {
-		t.Fatalf("location %q", loc)
+	target, token, options := landing(t, resp)
+	if target != "https://meet.example.org/daily-standup" || !slices.Equal(options, []string{"config.startWithAudioMuted=true"}) {
+		t.Fatalf("landing on %q with %q", target, options)
 	}
-	params := strings.Split(fragment, "&")
-	if len(params) != 3 || params[1] != "config.startWithAudioMuted=true" || params[2] != "config.prejoinConfig.enabled=false" {
-		t.Fatalf("fragment %q", fragment)
-	}
-	claims := claimsOf(t, strings.TrimPrefix(params[0], "jwt="))
+	claims := claimsOf(t, token)
 	user := claims["context"].(map[string]any)["user"].(map[string]any)
 	if claims["iss"] != "superkloud" || claims["aud"] != "jitsi" || claims["sub"] != "meet.jitsi" || claims["room"] != "daily-standup" ||
 		claims["exp"] != float64(now.Add(12*time.Hour).Unix()) || claims["nbf"] != float64(now.Unix()) ||
@@ -150,8 +163,18 @@ func TestAHostSignsInAndLandsInTheRoomWithAToken(t *testing.T) {
 		t.Fatalf("claims = %v", claims)
 	}
 
-	if resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie); resp.StatusCode != http.StatusBadRequest {
+	if resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie); resp.StatusCode != http.StatusBadGateway || resp.Header.Get("Location") != "" {
 		t.Fatalf("replayed callback: %d", resp.StatusCode)
+	}
+}
+
+func TestTheHostLandsInTheRoomTheTokenNames(t *testing.T) {
+	p := newProvider(t)
+	s := testServer(t, p, time.Now())
+	cookie, q := start(t, s, p, `{"room":"Caf%C3%A9","roomSafe":"caf%c3%a9"}`)
+	target, token, _ := landing(t, get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie))
+	if target != "https://meet.example.org/caf%c3%a9" || claimsOf(t, token)["room"] != "caf%c3%a9" {
+		t.Fatalf("landing on %q with room %v", target, claimsOf(t, token)["room"])
 	}
 }
 
@@ -160,9 +183,8 @@ func TestTheNameFallsBackToTheUsername(t *testing.T) {
 	p.userinfo = `{"sub":"u-7","preferred_username":"bob"}`
 	s := testServer(t, p, time.Now())
 	cookie, q := start(t, s, p, `{"room":"x"}`)
-	resp := get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie)
-	_, fragment, _ := strings.Cut(resp.Header.Get("Location"), "#jwt=")
-	if user := claimsOf(t, fragment)["context"].(map[string]any)["user"].(map[string]any); user["name"] != "bob" {
+	_, token, _ := landing(t, get(t, s.routes(), "/sso/callback?code=good-code&state="+q.Get("state"), cookie))
+	if user := claimsOf(t, token)["context"].(map[string]any)["user"].(map[string]any); user["name"] != "bob" {
 		t.Fatalf("user = %v", user)
 	}
 }
@@ -180,6 +202,11 @@ func TestACallbackIsRefused(t *testing.T) {
 		{"without the cookie", func(st string) string { return "code=good-code&state=" + st }, func(*http.Cookie) *http.Cookie { return nil }, 0, http.StatusBadRequest},
 		{"with another browser's cookie", func(st string) string { return "code=good-code&state=" + st },
 			func(c *http.Cookie) *http.Cookie { return &http.Cookie{Name: c.Name, Value: "other"} }, 0, http.StatusBadRequest},
+		{"with a tampered cookie", func(st string) string { return "code=good-code&state=" + st },
+			func(c *http.Cookie) *http.Cookie {
+				return &http.Cookie{Name: c.Name, Value: c.Value[:len(c.Value)-2] + "AA"}
+			}, 0, http.StatusBadRequest},
+		{"with another state", func(string) string { return "code=good-code&state=" + random() }, func(c *http.Cookie) *http.Cookie { return c }, 0, http.StatusBadRequest},
 		{"after ten minutes", func(st string) string { return "code=good-code&state=" + st }, func(c *http.Cookie) *http.Cookie { return c }, 11 * time.Minute, http.StatusBadRequest},
 		{"when the provider refused", func(st string) string { return "error=access_denied&state=" + st }, func(c *http.Cookie) *http.Cookie { return c }, 0, http.StatusForbidden},
 		{"with a code the provider rejects", func(st string) string { return "code=bad&state=" + st }, func(c *http.Cookie) *http.Cookie { return c }, 0, http.StatusBadGateway},
@@ -202,12 +229,17 @@ func TestAnAuthenticateRequestIsRefused(t *testing.T) {
 	p := newProvider(t)
 	s := testServer(t, p, time.Now())
 	for name, state := range map[string]string{
-		"no state":          "",
-		"unreadable state":  "{",
-		"no room":           `{"roomSafe":"x"}`,
-		"room with a slash": `{"room":"a/b"}`,
-		"room with a hash":  `{"room":"a#b"}`,
-		"room too long":     `{"room":"` + strings.Repeat("a", 257) + `"}`,
+		"no state":             "",
+		"unreadable state":     "{",
+		"no room":              `{}`,
+		"room with a slash":    `{"room":"a/b"}`,
+		"room with a hash":     `{"room":"a#b"}`,
+		"room with a space":    `{"room":"a b"}`,
+		"parent room":          `{"room":".."}`,
+		"every room":           `{"room":"x","roomSafe":"*"}`,
+		"broken escape":        `{"roomSafe":"caf%c3%a"}`,
+		"room safe too long":   `{"room":"x","roomSafe":"` + strings.Repeat("a", 513) + `"}`,
+		"room safe with query": `{"room":"x","roomSafe":"a?b=c"}`,
 	} {
 		if resp := get(t, s.routes(), "/sso/authenticate?state="+url.QueryEscape(state), nil); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: status %d", name, resp.StatusCode)
@@ -221,24 +253,6 @@ func TestTheProviderMustBeTheConfiguredIssuer(t *testing.T) {
 	s.cfg.Issuer = p.URL + "/other"
 	if resp := get(t, s.routes(), "/sso/authenticate?state="+url.QueryEscape(`{"room":"r"}`), nil); resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status %d", resp.StatusCode)
-	}
-}
-
-func TestPendingLoginsAreBounded(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	s := newServer(config{}, slog.New(slog.DiscardHandler), nil)
-	s.now = func() time.Time { return now }
-	for i := range maxPending {
-		if !s.put(random()+string(rune(i)), pending{expires: now.Add(time.Minute)}) {
-			t.Fatalf("refused at %d", i)
-		}
-	}
-	if s.put("one more", pending{expires: now.Add(time.Minute)}) {
-		t.Fatal("accepted beyond the bound")
-	}
-	now = now.Add(2 * time.Minute)
-	if !s.put("after expiry", pending{expires: now.Add(time.Minute)}) || len(s.pending) != 1 {
-		t.Fatalf("expired logins were kept: %d", len(s.pending))
 	}
 }
 

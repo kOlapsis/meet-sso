@@ -79,7 +79,9 @@ func main() {
 	srv := &http.Server{Addr: cfg.Listen, Handler: newServer(cfg, log, http.DefaultClient).routes(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -90,6 +92,7 @@ func main() {
 		log.Error("serving", "error", err)
 		os.Exit(1)
 	}
+	<-done
 }
 
 func healthcheck(listen string) int {

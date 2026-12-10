@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,15 +24,20 @@ import (
 const (
 	cookieName   = "__Host-meet_sso"
 	loginTimeout = 10 * time.Minute
-	maxPending   = 10000
+	maxRoom      = 512
 )
 
-var passedOptions = []string{"config.startWithAudioMuted", "config.startWithVideoMuted", "config.startLowBandwidthMode", "config.prejoinConfig.enabled"}
+var (
+	passedOptions = []string{"config.startWithAudioMuted", "config.startWithVideoMuted", "config.startLowBandwidthMode"}
+	safeRoom      = regexp.MustCompile(`^(?:[a-z0-9\-_.!~'()]|%[0-9a-f]{2})+$`)
+)
 
-type pending struct {
-	verifier, room, roomSafe string
-	options                  []string
-	expires                  time.Time
+type login struct {
+	State    string   `json:"s"`
+	Verifier string   `json:"v"`
+	Room     string   `json:"r"`
+	Options  []string `json:"o,omitempty"`
+	Expires  int64    `json:"e"`
 }
 
 type endpoints struct {
@@ -44,14 +52,18 @@ type server struct {
 	log    *slog.Logger
 	client *http.Client
 	now    func() time.Time
+	aead   cipher.AEAD
 
-	mu      sync.Mutex
-	pending map[string]pending
-	ep      *endpoints
+	mu sync.Mutex
+	ep *endpoints
 }
 
 func newServer(cfg config, log *slog.Logger, client *http.Client) *server {
-	return &server{cfg: cfg, log: log, client: client, now: time.Now, pending: map[string]pending{}}
+	key := make([]byte, 32)
+	rand.Read(key)
+	block, _ := aes.NewCipher(key)
+	aead, _ := cipher.NewGCM(block)
+	return &server{cfg: cfg, log: log, client: client, now: time.Now, aead: aead}
 }
 
 func (s *server) routes() http.Handler {
@@ -69,12 +81,8 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing or unreadable state", http.StatusBadRequest)
 		return
 	}
-	room, _ := state["room"].(string)
-	roomSafe, _ := state["roomSafe"].(string)
-	if roomSafe == "" {
-		roomSafe = url.PathEscape(room)
-	}
-	if room == "" || len(room) > 256 || strings.ContainsAny(room, "/?#") {
+	room, ok := roomOf(state)
+	if !ok {
 		http.Error(w, "missing or invalid room", http.StatusBadRequest)
 		return
 	}
@@ -89,36 +97,35 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "discovering the provider", err)
 		return
 	}
-	id, verifier := random(), random()
-	if !s.put(id, pending{verifier: verifier, room: room, roomSafe: strings.ToLower(roomSafe), options: options, expires: s.now().Add(loginTimeout)}) {
-		http.Error(w, "too many logins in progress", http.StatusServiceUnavailable)
-		return
-	}
-	challenge := sha256.Sum256([]byte(verifier))
+	l := login{State: random(), Verifier: random(), Room: room, Options: options, Expires: s.now().Add(loginTimeout).Unix()}
+	challenge := sha256.Sum256([]byte(l.Verifier))
 	q := url.Values{
 		"response_type":         {"code"},
 		"client_id":             {s.cfg.ClientID},
 		"redirect_uri":          {s.cfg.PublicURL + "/callback"},
 		"scope":                 {"openid profile email"},
-		"state":                 {id},
+		"state":                 {l.State},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: id, Path: "/", MaxAge: int(loginTimeout.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.seal(l), Path: "/", MaxAge: int(loginTimeout.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	noStore(w)
 	http.Redirect(w, r, ep.Auth+"?"+q.Encode(), http.StatusFound)
 }
 
 func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	cookie, err := r.Cookie(cookieName)
-	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(q.Get("state"))) != 1 {
+	var l login
+	ok := false
+	if cookie, err := r.Cookie(cookieName); err == nil {
+		l, ok = s.open(cookie.Value)
+	}
+	if !ok || subtle.ConstantTimeCompare([]byte(l.State), []byte(q.Get("state"))) != 1 {
 		http.Error(w, "this login was not started in this browser", http.StatusBadRequest)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-	p, ok := s.take(cookie.Value)
-	if !ok {
+	if s.now().Unix() > l.Expires {
 		http.Error(w, "this login expired, start again from the meeting", http.StatusBadRequest)
 		return
 	}
@@ -131,20 +138,48 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "discovering the provider", err)
 		return
 	}
-	user, err := s.user(r, ep, q.Get("code"), p.verifier)
+	user, err := s.user(r, ep, q.Get("code"), l.Verifier)
 	if err != nil {
 		s.fail(w, "signing the user in", err)
 		return
 	}
-	token, err := s.token(user, p.roomSafe)
+	token, err := s.token(user, l.Room)
 	if err != nil {
 		s.fail(w, "signing the Jitsi token", err)
 		return
 	}
-	s.log.Info("host signed in", "user", user.Sub, "room", p.roomSafe)
+	s.log.Info("host signed in", "user", user.Sub, "room", l.Room)
 	noStore(w)
-	fragment := strings.Join(append([]string{"jwt=" + token}, p.options...), "&")
-	http.Redirect(w, r, s.cfg.JitsiURL+"/"+url.PathEscape(p.room)+"#"+fragment, http.StatusFound)
+	fragment := strings.Join(append([]string{"jwt=%22" + token + "%22"}, l.Options...), "&")
+	http.Redirect(w, r, s.cfg.JitsiURL+"/"+l.Room+"#"+fragment, http.StatusFound)
+}
+
+// roomOf returns the room as Jitsi names it on the server: lower case, encoded like encodeURIComponent.
+func roomOf(state map[string]any) (string, bool) {
+	room, _ := state["roomSafe"].(string)
+	if room == "" {
+		room, _ = state["room"].(string)
+	}
+	room = strings.ToLower(room)
+	return room, len(room) <= maxRoom && room != "." && room != ".." && safeRoom.MatchString(room)
+}
+
+func (s *server) seal(l login) string {
+	plain, _ := json.Marshal(l)
+	nonce := make([]byte, s.aead.NonceSize())
+	rand.Read(nonce)
+	return base64.RawURLEncoding.EncodeToString(s.aead.Seal(nonce, nonce, plain, nil))
+}
+
+func (s *server) open(v string) (login, bool) {
+	var l login
+	b, err := base64.RawURLEncoding.DecodeString(v)
+	n := s.aead.NonceSize()
+	if err != nil || len(b) < n {
+		return l, false
+	}
+	plain, err := s.aead.Open(nil, b[:n], b[n:], nil)
+	return l, err == nil && json.Unmarshal(plain, &l) == nil
 }
 
 func (s *server) fail(w http.ResponseWriter, doing string, err error) {
@@ -155,32 +190,6 @@ func (s *server) fail(w http.ResponseWriter, doing string, err error) {
 func noStore(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-}
-
-func (s *server) put(id string, p pending) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.pending) >= maxPending {
-		now := s.now()
-		for k, v := range s.pending {
-			if now.After(v.expires) {
-				delete(s.pending, k)
-			}
-		}
-	}
-	if len(s.pending) >= maxPending {
-		return false
-	}
-	s.pending[id] = p
-	return true
-}
-
-func (s *server) take(id string) (pending, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, ok := s.pending[id]
-	delete(s.pending, id)
-	return p, ok && !s.now().After(p.expires)
 }
 
 func (s *server) endpoints(r *http.Request) (*endpoints, error) {
