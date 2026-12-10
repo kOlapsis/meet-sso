@@ -73,6 +73,7 @@ func (s *server) routes() http.Handler {
 	base, _ := url.Parse(s.cfg.PublicURL)
 	mux.HandleFunc("GET "+base.Path+"/authenticate", s.authenticate)
 	mux.HandleFunc("GET "+base.Path+"/callback", s.callback)
+	s.apiRoutes(mux)
 	return mux
 }
 

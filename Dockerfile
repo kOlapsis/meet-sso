@@ -2,6 +2,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.0-alpine@sha256:4c9fe60190a2a3350ddc5
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod *.go ./
+COPY bulwark ./bulwark
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /meet-sso .
 
 FROM scratch

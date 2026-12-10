@@ -21,6 +21,7 @@ type provider struct {
 	challenge string
 	userinfo  string
 	used      map[string]bool
+	broken    bool
 }
 
 func newProvider(t *testing.T) *provider {
@@ -44,6 +45,10 @@ func newProvider(t *testing.T) *provider {
 		_, _ = io.WriteString(w, `{"access_token":"at-1","token_type":"Bearer"}`)
 	})
 	mux.HandleFunc("GET /userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if p.broken {
+			http.Error(w, "", http.StatusServiceUnavailable)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer at-1" {
 			http.Error(w, "", http.StatusUnauthorized)
 			return

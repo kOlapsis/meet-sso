@@ -1,0 +1,42 @@
+{
+  "id": "kolapsis-jitsi",
+  "name": "Jitsi Meet",
+  "version": "0.2.0",
+  "author": "kOlapsis",
+  "description": "Adds a Jitsi meeting to a calendar event or to the message being written.",
+  "type": "ui-extension",
+  "permissions": [
+    "calendar:read",
+    "calendar:write",
+    "ui:calendar-action",
+    "ui:composer-toolbar",
+    "compose:read",
+    "compose:write",
+    "http:post"
+  ],
+  "entrypoint": "index.js",
+  "minAppVersion": "1.22.0",
+  "apiPostPaths": ["/api/jitsi"],
+  "locales": {
+    "en": {
+      "add": "Add Jitsi meeting",
+      "join": "Join as host",
+      "compose": "Jitsi meeting",
+      "added": "Jitsi meeting added to the event",
+      "inserted": "Meeting link added to the message",
+      "invite": "Jitsi meeting:",
+      "failed": "Could not create the Jitsi meeting: {error}",
+      "joinFailed": "Could not open the meeting: {error}"
+    },
+    "fr": {
+      "add": "Ajouter une réunion Jitsi",
+      "join": "Rejoindre en tant qu'hôte",
+      "compose": "Réunion Jitsi",
+      "added": "Réunion Jitsi ajoutée à l'événement",
+      "inserted": "Lien de la réunion ajouté au message",
+      "invite": "Réunion Jitsi :",
+      "failed": "La réunion Jitsi n'a pas pu être créée : {error}",
+      "joinFailed": "La réunion n'a pas pu être ouverte : {error}"
+    }
+  }
+}

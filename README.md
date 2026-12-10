@@ -47,6 +47,26 @@ The provider must offer the authorization code flow with PKCE (S256) and
 `/healthz` answers 200; `meet-sso healthcheck` checks it from inside the
 container.
 
+## Bulwark
+
+meet-sso also serves a [Bulwark](https://bulwarkmail.org) plugin, and the API
+it calls. The plugin adds a Jitsi meeting to a calendar event ("Add Jitsi
+meeting", then "Join as host") and to the message being written. Bulwark only
+lets a plugin post to its own host, so the proxy must send `/api/jitsi` and
+everything below it, on the webmail's host, to meet-sso.
+
+| Request | Answer |
+|---|---|
+| `GET /api/jitsi/bulwark/manifest.json`, `GET /api/jitsi/bulwark/index.js` | the plugin, to write into Bulwark's plugin registry |
+| `POST /api/jitsi {"eventTitle": "…"}` | `{"url": "<JITSI_URL>/<title>-<8 hex>-<16 hex>"}`, a new room that cannot be guessed |
+| `POST /api/jitsi {"action": "join", "url": "<meeting link>"}` | `{"url": "<PUBLIC_URL>/authenticate?state=…"}`, the host's own sign-in to that room |
+
+Both POST calls need the `Authorization: Bearer` header Bulwark adds: an
+access token of `OIDC_ISSUER`, checked at its user info endpoint on each call,
+so a withdrawn access stops at once. The meeting link holds no token, since it
+goes to every attendee. The host joins through the same sign-in as from Jitsi,
+so the provider applies its own rules for Jitsi.
+
 ## Image
 
 `ghcr.io/kolapsis/meet-sso` is published for `linux/amd64` and `linux/arm64`.
@@ -55,10 +75,10 @@ user. Each release image is built by the `release` workflow of this
 repository, signed with Sigstore, and carries its build provenance and SBOM:
 
 ```sh
-cosign verify ghcr.io/kolapsis/meet-sso:0.1.0 \
+cosign verify ghcr.io/kolapsis/meet-sso:0.2.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/kOlapsis/meet-sso/.github/workflows/release.yml@refs/tags/v0.1.0
-gh attestation verify oci://ghcr.io/kolapsis/meet-sso:0.1.0 --owner kOlapsis
+  --certificate-identity https://github.com/kOlapsis/meet-sso/.github/workflows/release.yml@refs/tags/v0.2.0
+gh attestation verify oci://ghcr.io/kolapsis/meet-sso:0.2.0 --owner kOlapsis
 ```
 
 ## License
