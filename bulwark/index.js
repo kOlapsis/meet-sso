@@ -1,6 +1,6 @@
 "use strict";
 
-const { createElement: h, useState } = require("react");
+const { createElement: h, useRef, useState } = require("react");
 const api = require("@plugin-host");
 const { Button, Row } = require("@plugin-host/ui");
 
@@ -37,14 +37,29 @@ function EventButtons(props) {
   const [joining, setJoining] = useState(false);
   const event = (props && props.eventData) || {};
   const link = String(event.virtualLocation || "").trim();
-  const setLink = props && props.setVirtualLocation;
+  const latest = useRef(null);
+  latest.current = props && props.setVirtualLocation;
+
+  // Bulwark revokes the callbacks of the previous props on each update: always call the latest one.
+  async function setLink(url) {
+    for (let tries = 0; tries < 20; tries++) {
+      if (typeof latest.current !== "function") return false;
+      try {
+        return (await latest.current(url)) !== false;
+      } catch (err) {
+        if (!reason(err).includes("unknown callback")) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    return false;
+  }
 
   async function add() {
     if (adding) return;
     setAdding(true);
     try {
       const url = await ask({ eventTitle: event.title || "" });
-      if (typeof setLink === "function" && (await setLink(url)) !== false) {
+      if (await setLink(url)) {
         api.toast.success(t("added"));
       } else {
         await api.ui.alert({ title: t("compose"), message: url });
